@@ -113,7 +113,8 @@ async function enviarAlertaTelegramFlota(moto, tipoAlerta, latitud, longitud, ve
       `📟 <b>Dispositivo:</b> <code>${moto.codigo_dispositivo}</code>\n` +
       `⚠️ <b>Evento:</b> ${tipoAlerta}\n` +
       `🚀 <b>Velocidad:</b> ${Number(velocidad).toFixed(1)} km/h\n` +
-      `🔋 <b>Batería:</b> ${moto.voltaje_bateria ? moto.voltaje_bateria + ' V' : 'N/D'}\n` +
+      `🔋 <b>Batería Moto:</b> ${moto.voltaje_bateria ? moto.voltaje_bateria + ' V' : 'N/D'}\n` +
+      `📱 <b>Batería GPS:</b> ${moto.bateria_telefono !== null && moto.bateria_telefono !== undefined ? moto.bateria_telefono + '%' : 'N/D'}\n` +
       `🕒 <b>Hora:</b> ${fechaHora}\n\n` +
       `📍 <a href="${mapsUrl}">VER UBICACIÓN EN VIVO EN GOOGLE MAPS</a>`;
 
@@ -700,6 +701,7 @@ app.post('/api/gps/registrar', verificarApiKeyDispositivo, async (req, res) => {
       velocidad = 0,
       rumbo = 0,
       voltaje_bateria = null,
+      bateria_telefono = null,
       impacto_detectado = false
     } = req.body;
 
@@ -734,6 +736,7 @@ app.post('/api/gps/registrar', verificarApiKeyDispositivo, async (req, res) => {
       velocidad: velNum,
       rumbo: Number(rumbo) || 0,
       voltaje_bateria: voltaje_bateria !== null ? Number(voltaje_bateria) : moto.voltaje_bateria,
+      bateria_telefono: bateria_telefono !== null ? Math.round(Number(bateria_telefono)) : moto.bateria_telefono,
       impacto_detectado: impactoBool
     }]);
 
@@ -783,6 +786,7 @@ app.post('/api/gps/registrar', verificarApiKeyDispositivo, async (req, res) => {
         ultima_longitud: Number(longitud),
         ultima_velocidad: velNum,
         voltaje_bateria: voltaje_bateria !== null ? Number(voltaje_bateria) : moto.voltaje_bateria,
+        bateria_telefono: bateria_telefono !== null ? Math.round(Number(bateria_telefono)) : moto.bateria_telefono,
         en_movimiento: enMovimientoActual,
         ultima_conexion: ahora.toISOString(),
         ultima_alerta_telegram: ultimaAlertaTimestamp
