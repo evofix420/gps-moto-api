@@ -34,7 +34,6 @@ app.use(express.json());
 // MIDDLEWARES DE AUTENTICACIÓN Y AUTORIZACIÓN
 // ============================================================================
 
-// Validar API Key de dispositivos GPS (APK Android)
 function verificarApiKeyDispositivo(req, res, next) {
   const apiKey = req.headers['x-api-key'];
   if (!apiKey || apiKey !== MOTO_API_KEY) {
@@ -43,7 +42,6 @@ function verificarApiKeyDispositivo(req, res, next) {
   next();
 }
 
-// Validar JWT de usuarios Web
 function verificarToken(req, res, next) {
   const authHeader = req.headers['authorization'];
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -60,7 +58,6 @@ function verificarToken(req, res, next) {
   }
 }
 
-// Restringir acceso por roles permitidos
 function permitirRoles(...rolesPermitidos) {
   return (req, res, next) => {
     if (!req.user || !rolesPermitidos.includes(req.user.rol)) {
@@ -70,11 +67,10 @@ function permitirRoles(...rolesPermitidos) {
   };
 }
 
-// Obtener el admin_id efectivo según el rol del usuario autenticado
 function obtenerTenantAdminId(user) {
   if (user.rol === 'admin') return user.id;
   if (user.rol === 'supervisor') return user.admin_id;
-  return null; // super_admin no tiene restricción de tenant por defecto
+  return null; // super_admin
 }
 
 // ============================================================================
@@ -84,7 +80,6 @@ async function enviarAlertaTelegramFlota(moto, tipoAlerta, latitud, longitud, ve
   if (!TELEGRAM_BOT_TOKEN) return false;
 
   try {
-    // Buscar al admin dueño y a todos los supervisores vinculados a ese admin_id
     const { data: destinatarios, error } = await supabase
       .from('usuarios')
       .select('id, nombre, telegram_chat_id')
@@ -153,10 +148,9 @@ app.get('/', (req, res) => {
 });
 
 // ============================================================================
-// 1. AUTENTICACIÓN Y SETUP INICIAL
+// 1. AUTENTICACIÓN, PERFIL Y CAMBIO DE CONTRASEÑA
 // ============================================================================
 
-// Crear el primer super_admin (requiere SETUP_MASTER_KEY y que no exista otro super_admin)
 app.post('/api/auth/setup-admin', async (req, res) => {
   try {
     const { setup_key, nombre, email, password, telegram_chat_id } = req.body;
@@ -166,7 +160,7 @@ app.post('/api/auth/setup-admin', async (req, res) => {
     }
 
     if (!nombre || !email || !password) {
-      return res.status(400).json({ error: 'Nombre, email y password son obligatorio.' });
+      return res.status(400).json({ error: 'Nombre, email y password son obligatorios.' });
     }
 
     const { data: rolSuper, error: rolErr } = await supabase
@@ -218,7 +212,6 @@ app.post('/api/auth/setup-admin', async (req, res) => {
   }
 });
 
-// Inicio de sesión
 app.post('/api/auth/login', async (req, res) => {
   try {
     const { email, password } = req.body;
@@ -271,7 +264,6 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
-// Obtener perfil del usuario autenticado
 app.get('/api/auth/perfil', verificarToken, async (req, res) => {
   try {
     const { data: usuario, error } = await supabase
@@ -298,11 +290,47 @@ app.get('/api/auth/perfil', verificarToken, async (req, res) => {
   }
 });
 
+// Cambiar contraseña del usuario autenticado
+app.post('/api/auth/cambiar-password', verificarToken, async (req, res) => {
+  try {
+    const { password_actual, password_nueva } = req.body;
+    if (!password_actual || !password_nueva || password_nueva.length < 6) {
+      return res.status(400).json({ error: 'Ingresa la clave actual y una nueva clave de mínimo 6 caracteres.' });
+    }
+
+    const { data: usuario, error } = await supabase
+      .from('usuarios')
+      .select('id, password_hash')
+      .eq('id', req.user.id)
+      .single();
+
+    if (error || !usuario) {
+      return res.status(404).json({ error: 'Usuario no encontrado.' });
+    }
+
+    const valido = await bcrypt.compare(password_actual, usuario.password_hash);
+    if (!valido) {
+      return res.status(401).json({ error: 'La contraseña actual es incorrecta.' });
+    }
+
+    const nuevoHash = await bcrypt.hash(password_nueva, 10);
+    const { error: updErr } = await supabase
+      .from('usuarios')
+      .update({ password_hash: nuevoHash })
+      .eq('id', req.user.id);
+
+    if (updErr) return res.status(400).json({ error: updErr.message });
+
+    return res.json({ mensaje: 'Contraseña actualizada correctamente.' });
+  } catch (err) {
+    return res.status(500).json({ error: 'Error interno al cambiar contraseña.' });
+  }
+});
+
 // ============================================================================
 // 2. GESTIÓN JERÁRQUICA DE USUARIOS
 // ============================================================================
 
-// Listar usuarios según jerarquía
 app.get('/api/usuarios', verificarToken, permitirRoles('super_admin', 'admin'), async (req, res) => {
   try {
     let query = supabase
@@ -311,7 +339,6 @@ app.get('/api/usuarios', verificarToken, permitirRoles('super_admin', 'admin'), 
       .order('created_at', { ascending: false });
 
     if (req.user.rol === 'admin') {
-      // Un admin solo ve a sus propios supervisores
       query = query.eq('admin_id', req.user.id);
     }
 
@@ -335,7 +362,6 @@ app.get('/api/usuarios', verificarToken, permitirRoles('super_admin', 'admin'), 
   }
 });
 
-// Crear usuario (super_admin crea admin/supervisor; admin crea supervisor vinculado a sí mismo)
 app.post('/api/usuarios', verificarToken, permitirRoles('super_admin', 'admin'), async (req, res) => {
   try {
     const { nombre, email, password, rol, admin_id, telegram_chat_id } = req.body;
@@ -348,7 +374,6 @@ app.post('/api/usuarios', verificarToken, permitirRoles('super_admin', 'admin'),
     let adminIdAsignado = null;
 
     if (req.user.rol === 'admin') {
-      // Un admin únicamente puede crear supervisores vinculados a su propio ID
       if (rolDestino !== 'supervisor') {
         return res.status(403).json({ error: 'Un administrador solo puede crear cuentas de supervisor.' });
       }
@@ -404,13 +429,68 @@ app.post('/api/usuarios', verificarToken, permitirRoles('super_admin', 'admin'),
   }
 });
 
-// Actualizar telegram_chat_id o datos básicos de usuario
+// Editar usuario completo (nombre, email, rol, telegram_chat_id, password opcional)
+app.put('/api/usuarios/:id', verificarToken, permitirRoles('super_admin', 'admin'), async (req, res) => {
+  try {
+    const targetId = Number(req.params.id);
+    const { nombre, email, rol, telegram_chat_id, password, activo, admin_id } = req.body;
+
+    if (req.user.rol === 'admin') {
+      const { data: targetUser } = await supabase
+        .from('usuarios')
+        .select('admin_id')
+        .eq('id', targetId)
+        .single();
+      if (!targetUser || targetUser.admin_id !== req.user.id) {
+        return res.status(403).json({ error: 'No autorizado para editar este usuario.' });
+      }
+    }
+
+    const actualizaciones = {};
+    if (nombre) actualizaciones.nombre = nombre.trim();
+    if (email) actualizaciones.email = email.trim().toLowerCase();
+    if (telegram_chat_id !== undefined) {
+      actualizaciones.telegram_chat_id = telegram_chat_id ? telegram_chat_id.trim() : null;
+    }
+    if (typeof activo === 'boolean') actualizaciones.activo = activo;
+
+    if (rol) {
+      const rolNormalizado = req.user.rol === 'admin' ? 'supervisor' : rol.trim();
+      const { data: rolObj } = await supabase
+        .from('roles')
+        .select('id')
+        .eq('nombre', rolNormalizado)
+        .single();
+      if (rolObj) actualizaciones.rol_id = rolObj.id;
+      if (req.user.rol === 'super_admin') {
+        actualizaciones.admin_id = rolNormalizado === 'supervisor' && admin_id ? Number(admin_id) : null;
+      }
+    }
+
+    if (password && password.trim().length >= 6) {
+      actualizaciones.password_hash = await bcrypt.hash(password.trim(), 10);
+    }
+
+    const { data, error } = await supabase
+      .from('usuarios')
+      .update(actualizaciones)
+      .eq('id', targetId)
+      .select('id, nombre, email, admin_id, telegram_chat_id, activo, created_at')
+      .single();
+
+    if (error) return res.status(400).json({ error: error.message });
+
+    return res.json({ ...data, rol: rol || undefined });
+  } catch (err) {
+    return res.status(500).json({ error: 'Error al actualizar usuario.' });
+  }
+});
+
 app.patch('/api/usuarios/:id/telegram', verificarToken, async (req, res) => {
   try {
     const targetId = Number(req.params.id);
     const { telegram_chat_id } = req.body;
 
-    // Validar permisos: el propio usuario, su admin directo o super_admin
     if (req.user.id !== targetId && req.user.rol !== 'super_admin') {
       if (req.user.rol === 'admin') {
         const { data: subUsuario } = await supabase
@@ -441,7 +521,6 @@ app.patch('/api/usuarios/:id/telegram', verificarToken, async (req, res) => {
   }
 });
 
-// Eliminar usuario
 app.delete('/api/usuarios/:id', verificarToken, permitirRoles('super_admin', 'admin'), async (req, res) => {
   try {
     const targetId = Number(req.params.id);
@@ -467,7 +546,6 @@ app.delete('/api/usuarios/:id', verificarToken, permitirRoles('super_admin', 'ad
 // 3. CRUD DE MOTOCICLETAS Y CONTROL DE VIGILANCIA / BLOQUEO
 // ============================================================================
 
-// Listar motos visibles para el usuario autenticado
 app.get('/api/motos', verificarToken, async (req, res) => {
   try {
     let query = supabase
@@ -490,7 +568,6 @@ app.get('/api/motos', verificarToken, async (req, res) => {
   }
 });
 
-// Registrar nueva motocicleta (solo super_admin y admin)
 app.post('/api/motos', verificarToken, permitirRoles('super_admin', 'admin'), async (req, res) => {
   try {
     const {
@@ -536,11 +613,11 @@ app.post('/api/motos', verificarToken, permitirRoles('super_admin', 'admin'), as
   }
 });
 
-// Editar datos de una motocicleta (solo super_admin y admin)
 app.put('/api/motos/:id', verificarToken, permitirRoles('super_admin', 'admin'), async (req, res) => {
   try {
     const motoId = Number(req.params.id);
     const {
+      admin_id,
       codigo_dispositivo,
       placa,
       marca_modelo,
@@ -556,6 +633,9 @@ app.put('/api/motos/:id', verificarToken, permitirRoles('super_admin', 'admin'),
     if (color !== undefined) actualizaciones.color = color ? color.trim() : null;
     if (conductor_nombre !== undefined) actualizaciones.conductor_nombre = conductor_nombre ? conductor_nombre.trim() : null;
     if (conductor_telefono !== undefined) actualizaciones.conductor_telefono = conductor_telefono ? conductor_telefono.trim() : null;
+    if (req.user.rol === 'super_admin' && admin_id) {
+      actualizaciones.admin_id = Number(admin_id);
+    }
 
     let query = supabase.from('motos').update(actualizaciones).eq('id', motoId);
     if (req.user.rol === 'admin') {
@@ -571,7 +651,6 @@ app.put('/api/motos/:id', verificarToken, permitirRoles('super_admin', 'admin'),
   }
 });
 
-// Eliminar motocicleta (solo super_admin y admin)
 app.delete('/api/motos/:id', verificarToken, permitirRoles('super_admin', 'admin'), async (req, res) => {
   try {
     const motoId = Number(req.params.id);
@@ -589,7 +668,6 @@ app.delete('/api/motos/:id', verificarToken, permitirRoles('super_admin', 'admin
   }
 });
 
-// Activar/Desactivar Modo Vigilancia (super_admin, admin y supervisor)
 app.patch('/api/motos/:id/vigilancia', verificarToken, async (req, res) => {
   try {
     const motoId = Number(req.params.id);
@@ -603,7 +681,6 @@ app.patch('/api/motos/:id/vigilancia', verificarToken, async (req, res) => {
       .from('motos')
       .update({
         modo_vigilancia,
-        // Al desactivar vigilancia, limpiamos el estado de alarma activa
         ...(modo_vigilancia === false ? { en_movimiento: false } : {})
       })
       .eq('id', motoId);
@@ -624,7 +701,6 @@ app.patch('/api/motos/:id/vigilancia', verificarToken, async (req, res) => {
   }
 });
 
-// Activar/Desactivar Corte de Motor Remoto (super_admin y admin)
 app.patch('/api/motos/:id/bloqueo-motor', verificarToken, permitirRoles('super_admin', 'admin'), async (req, res) => {
   try {
     const motoId = Number(req.params.id);
@@ -654,13 +730,11 @@ app.patch('/api/motos/:id/bloqueo-motor', verificarToken, permitirRoles('super_a
   }
 });
 
-// Consultar historial de ruta de una moto
 app.get('/api/motos/:id/historial', verificarToken, async (req, res) => {
   try {
     const motoId = Number(req.params.id);
     const limite = Math.min(Number(req.query.limite) || 100, 500);
 
-    // Verificar pertenencia de la moto al tenant
     let motoQuery = supabase.from('motos').select('id').eq('id', motoId);
     const tenantAdminId = obtenerTenantAdminId(req.user);
     if (tenantAdminId !== null) {
@@ -691,7 +765,6 @@ app.get('/api/motos/:id/historial', verificarToken, async (req, res) => {
 // 4. ENDPOINTS DE TELEMETRÍA PARA APK ANDROID (MOTO_API_KEY)
 // ============================================================================
 
-// Recepción de coordenadas GPS y sensores cada 4 segundos
 app.post('/api/gps/registrar', verificarApiKeyDispositivo, async (req, res) => {
   try {
     const {
@@ -711,7 +784,6 @@ app.post('/api/gps/registrar', verificarApiKeyDispositivo, async (req, res) => {
 
     const codigoNormalizado = codigo_dispositivo.trim().toUpperCase();
 
-    // 1. Buscar la moto registrada
     const { data: moto, error: motoErr } = await supabase
       .from('motos')
       .select('*')
@@ -728,7 +800,6 @@ app.post('/api/gps/registrar', verificarApiKeyDispositivo, async (req, res) => {
     const enMovimientoActual = velNum > 3.0 || impactoBool;
     const ahora = new Date();
 
-    // 2. Guardar punto en historial ubicaciones_moto
     await supabase.from('ubicaciones_moto').insert([{
       moto_id: moto.id,
       latitud: Number(latitud),
@@ -740,7 +811,6 @@ app.post('/api/gps/registrar', verificarApiKeyDispositivo, async (req, res) => {
       impacto_detectado: impactoBool
     }]);
 
-    // 3. Evaluar disparador de alerta antirrobo
     let alertaDisparada = false;
     let ultimaAlertaTimestamp = moto.ultima_alerta_telegram;
 
@@ -778,7 +848,6 @@ app.post('/api/gps/registrar', verificarApiKeyDispositivo, async (req, res) => {
       }
     }
 
-    // 4. Actualizar estado en tiempo real en tabla motos
     const { data: motoActualizada, error: updateErr } = await supabase
       .from('motos')
       .update({
@@ -799,7 +868,6 @@ app.post('/api/gps/registrar', verificarApiKeyDispositivo, async (req, res) => {
       return res.status(500).json({ error: updateErr.message });
     }
 
-    // Retornar órdenes pendientes hacia la APK Android / ESP32 (ej. bloqueo de motor)
     return res.json({
       ok: true,
       alerta_disparada: alertaDisparada,
@@ -814,7 +882,6 @@ app.post('/api/gps/registrar', verificarApiKeyDispositivo, async (req, res) => {
   }
 });
 
-// Consultar estado/comandos de la moto desde la APK Android
 app.get('/api/motos/estado/:codigo_dispositivo', verificarApiKeyDispositivo, async (req, res) => {
   try {
     const codigoNormalizado = req.params.codigo_dispositivo.trim().toUpperCase();
